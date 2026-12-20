@@ -1214,6 +1214,36 @@ o.spec("updateNodes", function() {
 			o(Array.from(root.childNodes).map(function(n) {return n.nodeName})).deepEquals(["K1", "K2"])
 		}).notThrows(Error)
 	})
+	o("update a keyed fragment kept in place before removed nodes (swap)", function() {
+		var e = function(k) {return m(k, {key: k})}
+		var inner = function(n) {return fragment({key: "c"}, n === 1 ? [m("i")] : [m("i"), m("s")])}
+		var names = function() {return Array.from(root.childNodes).map(function(n) {return n.nodeName})}
+
+		render(root, [fragment({key: "f"}, [e("a"), e("b"), inner(1)]), e("u"), e("x")])
+		render(root, [e("x"), fragment({key: "f"}, [inner(2), e("a"), e("b")])])
+		o(names()).deepEquals(["X", "I", "S", "A", "B"])
+
+		render(root, [e("x"), fragment({key: "f"}, [e("a"), e("b")])])
+		o(names()).deepEquals(["X", "A", "B"])
+
+		render(root, [])
+		o(root.childNodes.length).equals(0)
+	})
+	o("update a keyed fragment kept in place before removed nodes (map)", function() {
+		var e = function(k) {return m(k, {key: k})}
+		var inner = function(n) {return fragment({key: "c"}, n === 1 ? [m("i")] : [m("i"), m("s")])}
+		var names = function() {return Array.from(root.childNodes).map(function(n) {return n.nodeName})}
+
+		render(root, [fragment({key: "f"}, [e("a"), e("b"), inner(1)]), e("u"), e("x"), e("y")])
+		render(root, [e("y"), fragment({key: "f"}, [inner(2), e("a"), e("b")]), e("x")])
+		o(names()).deepEquals(["Y", "I", "S", "A", "B", "X"])
+
+		render(root, [e("y"), fragment({key: "f"}, [e("a"), e("b")]), e("x")])
+		o(names()).deepEquals(["Y", "A", "B", "X"])
+
+		render(root, [])
+		o(root.childNodes.length).equals(0)
+	})
 
 	components.forEach(function(cmp){
 		o.spec(cmp.kind, function(){
