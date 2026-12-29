@@ -325,8 +325,10 @@ module.exports = function() {
 					topSibling = getNextSibling(old, oldStart, oldEnd, nextSibling)
 					moveDOM(parent, oe, topSibling)
 					if (oe !== v) updateNode(parent, oe, v, hooks, topSibling, ns)
-					if (++start <= --end) moveDOM(parent, o, nextSibling)
-					if (o !== ve) updateNode(parent, o, ve, hooks, nextSibling, ns)
+					// If `o` stays in place, the old nodes between `o` and `oe` are still in the DOM right after it.
+					if (++start <= --end) moveDOM(parent, o, topSibling = nextSibling)
+					else topSibling = getNextSibling(old, oldStart + 1, oldEnd, nextSibling)
+					if (o !== ve) updateNode(parent, o, ve, hooks, topSibling, ns)
 					if (ve.dom != null) nextSibling = ve.dom
 					oldStart++; oldEnd--
 					oe = old[oldEnd]
@@ -362,6 +364,9 @@ module.exports = function() {
 							if (oe !== ve) updateNode(parent, oe, ve, hooks, nextSibling, ns)
 							if (ve.dom != null) nextSibling = ve.dom
 							matched++
+						} else if (oe.dom != null) {
+							// Not removed yet, so it's still the next sibling of the old nodes before it.
+							nextSibling = oe.dom
 						}
 					}
 					nextSibling = originalNextSibling
