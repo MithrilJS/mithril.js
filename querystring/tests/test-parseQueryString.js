@@ -12,6 +12,10 @@ o.spec("parseQueryString", function() {
 		var data = parseQueryString("")
 		o(data).deepEquals({})
 	})
+	o("keeps equals signs in values", function() {
+		var data = parseQueryString("?a=b=c&token=abc==")
+		o(data).deepEquals({a: "b=c", token: "abc=="})
+	})
 	o("parses flat object", function() {
 		var data = parseQueryString("?a=b&c=d")
 		o(data).deepEquals({a: "b", c: "d"})
