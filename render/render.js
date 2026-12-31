@@ -358,14 +358,19 @@ module.exports = function() {
 							pos = (newIndex < pos) ? newIndex : -1 // becomes -1 if nodes were re-ordered
 							oldIndices[newIndex-start] = i
 							ve = vnodes[newIndex]
-							old[i] = null
 							if (oe !== ve) updateNode(parent, oe, ve, hooks, nextSibling, ns)
 							if (ve.dom != null) nextSibling = ve.dom
 							matched++
 						}
 					}
 					nextSibling = originalNextSibling
-					if (matched !== oldEnd - oldStart + 1) removeNodes(parent, old, oldStart, oldEnd + 1)
+					// Remove the old nodes that have no match in the new list. The old list
+					// is left untouched, so it is still usable if something throws mid-diff.
+					if (matched !== oldEnd - oldStart + 1) {
+						for (var i = oldStart; i <= oldEnd; i++) {
+							if (map[old[i].key] == null) removeNode(parent, old[i])
+						}
+					}
 					if (matched === 0) createNodes(parent, vnodes, start, end + 1, hooks, nextSibling, ns)
 					else {
 						if (pos === -1) {
