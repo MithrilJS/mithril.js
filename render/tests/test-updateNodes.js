@@ -1214,6 +1214,33 @@ o.spec("updateNodes", function() {
 			o(Array.from(root.childNodes).map(function(n) {return n.nodeName})).deepEquals(["K1", "K2"])
 		}).notThrows(Error)
 	})
+	o("a keyed list can be rendered again after an error is thrown mid-diff", function() {
+		var fail = false
+		function text() {
+			return Array.from(root.childNodes).map(function(n) { return n.firstChild.nodeValue }).join("")
+		}
+		function list(keys) {
+			return keys.map(function(key) {
+				return m("li", {
+					key: key,
+					// Not a component, so this error propagates out of the diff directly.
+					onbeforeupdate: function() { if (fail && key === "x") throw new Error("bad hook") },
+				}, key)
+			})
+		}
+
+		render(root, list(["1", "2", "x", "3", "4"]))
+		fail = true
+		o(function() { render(root, list(["4", "x", "2", "1", "3"])) }).throws("bad hook")
+		fail = false
+		render(root, list(["4", "x", "2", "1", "3"]))
+
+		o(text()).equals("4x213")
+
+		render(root, list(["1", "3"]))
+
+		o(text()).equals("13")
+	})
 
 	components.forEach(function(cmp){
 		o.spec(cmp.kind, function(){
