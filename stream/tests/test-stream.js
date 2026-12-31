@@ -436,6 +436,211 @@ o.spec("stream", function() {
 			o(value).equals(7)
 		})
 	})
+	o.spec("atomic updates", function() {
+		o("lift updates once per upstream update (#2623)", function() {
+			var count = 0
+			var a = Stream()
+			var b = a.map(function(x) {return x + 1})
+			var c = b.map(function(x) {return x + 1})
+			var d = Stream.lift(function(x, y) {
+				count++
+				return x * y
+			}, b, c)
+
+			a(5)
+
+			o(d()).equals(6 * 7)
+			o(count).equals(1)
+
+			count = 0
+			a(6)
+
+			o(d()).equals(7 * 8)
+			o(count).equals(1)
+		})
+		o("combine updates once per upstream update, also after the first one", function() {
+			var count = 0
+			var a = Stream()
+			var b = Stream.combine(function(a) {return a() * 2}, [a])
+			var c = Stream.combine(function(a) {return a() * a()}, [a])
+			var d = Stream.combine(function(b, c) {
+				count++
+				return b() + c()
+			}, [b, c])
+
+			a(3)
+			a(4)
+
+			o(d()).equals(24)
+			o(count).equals(2)
+		})
+		o("chained combines update once and never see a mix of old and new values (#2623)", function() {
+			var seen = []
+			var a = Stream()
+			var b = a.map(function(x) {return x + 1})
+			var c = b.map(function(x) {return x + 1})
+			var d = Stream.lift(function(x, y) {return x * y}, b, c)
+			var e = Stream.lift(function(x, y) {
+				seen.push([x, y])
+				return x + y
+			}, c, d)
+
+			a(5)
+			a(6)
+
+			o(e()).equals(7 * 8 + 8)
+			o(seen).deepEquals([[7, 6 * 7], [8, 7 * 8]])
+		})
+		o("counts one update per source update", function() {
+			var a = Stream(0)
+			var b = Stream(1)
+			var c = Stream.lift(function(a, b) {return [a, b]}, a, b)
+			var updates = Stream.scan(function(acc) {return acc + 1}, 0, c)
+
+			a(5)
+
+			o(updates()).equals(2)
+		})
+		o("lists every changed source once", function() {
+			var changes = []
+			var a = Stream(1)
+			var b = a.map(function(x) {return x})
+			var c = Stream(1)
+			Stream.combine(function(a, b, c, changed) {
+				changes.push(changed)
+			}, [a, b, c])
+
+			changes = []
+			a(2)
+			c(2)
+
+			o(changes.length).equals(2)
+			o(changes[0].length).equals(2)
+			o(changes[0].indexOf(a) >= 0).equals(true)
+			o(changes[0].indexOf(b) >= 0).equals(true)
+			o(changes[1]).deepEquals([c])
+		})
+		o("still updates when a source skips after another one changed", function() {
+			var seen = []
+			var a = Stream()
+			var b = a.map(function(x) {return x})
+			var c = a.map(function(x) {return x % 2 ? Stream.SKIP : x})
+			Stream.combine(function(b, c) {
+				seen.push([b(), c()])
+			}, [b, c])
+
+			a(2)
+			a(3)
+
+			o(seen).deepEquals([[2, 2], [3, 2]])
+		})
+		o("still updates when a source skips before another one changes", function() {
+			var seen = []
+			var a = Stream()
+			var c = a.map(function(x) {return x % 2 ? Stream.SKIP : x})
+			var b = a.map(function(x) {return x})
+			Stream.combine(function(b, c) {
+				seen.push([b(), c()])
+			}, [b, c])
+
+			a(2)
+			a(3)
+
+			o(seen).deepEquals([[2, 2], [3, 2]])
+		})
+		o("does not update when every changed source skips", function() {
+			var count = 0
+			var a = Stream()
+			var b = a.map(function(x) {return x % 2 ? Stream.SKIP : x})
+			var c = a.map(function(x) {return x % 2 ? Stream.SKIP : x})
+			var d = Stream.combine(function(b, c) {
+				count++
+				return b() + c()
+			}, [b, c])
+			var e = Stream.combine(function(a, d) {return a() + d()}, [a, d])
+
+			a(2)
+			a(3)
+
+			o(count).equals(1)
+			o(d()).equals(4)
+			// `d` took back its announcement, so `e` isn't left waiting for it.
+			o(e()).equals(7)
+		})
+		o("a combine that skips does not block the streams that depend on it", function() {
+			var seen = []
+			var a = Stream()
+			var b = Stream.combine(function(a) {return a() % 2 ? Stream.SKIP : a()}, [a])
+			var c = a.map(function(x) {return x})
+			Stream.combine(function(b, c) {
+				seen.push([b(), c()])
+			}, [b, c])
+
+			a(2)
+			a(3)
+
+			o(seen).deepEquals([[2, 2], [2, 3]])
+		})
+		o("a combine that is not ready does not block the streams that depend on it", function() {
+			var count = 0
+			var a = Stream()
+			var late = Stream()
+			var b = Stream.combine(function(a, late) {return a() + late()}, [a, late])
+			var c = Stream.combine(function(a, b) {
+				count++
+				return a() + b()
+			}, [a, b])
+			var d = Stream.combine(function(a) {return a()}, [a])
+
+			a(1)
+
+			o(b()).equals(undefined)
+			o(c()).equals(undefined)
+			o(d()).equals(1)
+
+			late(10)
+
+			o(c()).equals(12)
+			o(count).equals(1)
+
+			a(2)
+
+			o(c()).equals(14)
+			o(count).equals(2)
+		})
+		o("a skipped update does not leave the stream in a changing state", function() {
+			var a = Stream(2)
+			var b = a.map(function(x) {return x === 5 ? Stream.SKIP : x})
+
+			a(5)
+			var c = b.map(function(x) {return x * 2})
+			var d = Stream.combine(function(b) {return b() * 3}, [b])
+
+			o(c()).equals(4)
+			o(d()).equals(6)
+		})
+		o("an error in a callback does not block later updates", function() {
+			var seen = []
+			var a = Stream(0)
+			var b = a.map(function(x) {
+				if (x === 1) throw new Error("bad callback")
+				return x
+			})
+			var c = a.map(function(x) {return x})
+			Stream.combine(function(b, c) {
+				seen.push([b(), c()])
+			}, [b, c])
+			var threw = false
+
+			try {a(1)} catch (e) {threw = true}
+			a(2)
+
+			o(threw).equals(true)
+			o(seen[seen.length - 1]).deepEquals([2, 2])
+			o(b._state).equals("active")
+			o(c._state).equals("active")
+		})
+	})
 	o.spec("end", function() {
 		o("end stream works", function() {
 			var stream = Stream()

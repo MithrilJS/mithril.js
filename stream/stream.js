@@ -22,19 +22,36 @@ Object.defineProperty(Stream, "HALT", {
 function Stream(value) {
 	var dependentStreams = []
 	var dependentFns = []
+	// The state to go back to when an announced change doesn't arrive.
+	var settledState
 
 	function stream(v) {
-		if (arguments.length && v !== Stream.SKIP) {
-			value = v
-			if (open(stream)) {
-				stream._changing()
-				stream._state = "active"
-				// Cloning the list to ensure it's still iterated in intended
-				// order
-				dependentStreams.slice().forEach(function(s, i) {
-					if (open(s)) s(this[i](value))
-				}, dependentFns.slice())
+		if (arguments.length) {
+			if (v !== Stream.SKIP) {
+				value = v
+				if (open(stream)) {
+					// Not `stream._changing()`: `combine` overrides that one to forward
+					// announcements coming from upstream, which this is not.
+					changing()
+					stream._state = "active"
+					// Cloning the lists to ensure they're still iterated in intended
+					// order
+					var streams = dependentStreams.slice()
+					var fns = dependentFns.slice()
+					var i = 0
+					try {
+						for (; i < streams.length; i++) {
+							if (open(streams[i])) streams[i](fns[i](value))
+						}
+					} finally {
+						// Only reached with `i < streams.length` if a callback threw. The
+						// remaining dependents won't be updated then.
+						for (; i < streams.length; i++) streams[i]._unchanging(true)
+					}
+				}
 			}
+			// The change announced by `_changing()` was skipped.
+			else if (stream._state === "changing") stream._unchanging(false)
 		}
 
 		return value
@@ -44,10 +61,25 @@ function Stream(value) {
 	stream._state = arguments.length && value !== Stream.SKIP ? "active" : "pending"
 	stream._parents = []
 
-	stream._changing = function() {
-		if (open(stream)) stream._state = "changing"
+	// Announces that this stream and everything downstream is about to change.
+	// `combine` uses it to wait for all its sources before updating.
+	function changing() {
+		if (open(stream)) {
+			if (stream._state !== "changing") settledState = stream._state
+			stream._state = "changing"
+		}
 		dependentStreams.forEach(function(s) {
 			s._changing()
+		})
+	}
+	stream._changing = changing
+
+	// Takes back the announcement, for this stream and everything downstream.
+	// `silent` is set while an error is propagating: no callback may run then.
+	stream._unchanging = function(silent) {
+		if (stream._state === "changing") stream._state = settledState
+		dependentStreams.slice().forEach(function(s) {
+			s._unchanging(silent)
 		})
 	}
 
@@ -109,16 +141,43 @@ function combine(fn, streams) {
 
 	var changed = []
 
+	// Updates the combined stream once every change announced upstream has
+	// arrived, so that it runs once per upstream update and never sees a mix of
+	// old and new values. `current` is the mapper being updated, if any.
+	function settle(current) {
+		for (var i = 0; i < mappers.length; i++) {
+			if (mappers[i] !== current && mappers[i]._state === "changing") return
+		}
+		if (changed.length !== 0 && (ready || streams.every(function(s) { return s._state !== "pending" }))) {
+			ready = true
+			var list = changed
+			changed = []
+			stream(fn.apply(null, streams.concat([list])))
+		}
+		// Nothing to emit, so take back what was announced downstream.
+		else stream._unchanging(false)
+	}
+
 	var mappers = streams.map(function(s) {
-		return s._map(function(value) {
+		var mapper = s._map(function(value) {
 			changed.push(s)
-			if (ready || streams.every(function(s) { return s._state !== "pending" })) {
-				ready = true
-				stream(fn.apply(null, streams.concat([changed])))
-				changed = []
-			}
+			settle(mapper)
 			return value
 		}, true)
+		var changing = mapper._changing
+		var unchanging = mapper._unchanging
+		// The combined stream isn't a regular dependent of the mappers, so the
+		// announcements have to be forwarded to it by hand.
+		mapper._changing = function() {
+			changing()
+			stream._changing()
+		}
+		mapper._unchanging = function(silent) {
+			unchanging(silent)
+			if (silent) stream._unchanging(true)
+			else settle()
+		}
+		return mapper
 	})
 
 	var endStream = stream.end.map(function(value) {
