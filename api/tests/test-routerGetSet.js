@@ -243,6 +243,27 @@ o.spec("route.get/route.set", function() {
 					})
 				})
 
+				o("does not modify the options object when replacing a pending route", function(done) {
+					$window.location.href = prefix + "/test"
+					route(root, "/test", {
+						"/test": {onmatch: function() { return new Promise(function() {}) }},
+						"/other": {view: function() {}},
+					})
+
+					var options = {state: {a: 1}}
+					route.set("/other", null, options)
+
+					o(options).deepEquals({state: {a: 1}})
+
+					setTimeout(function() {
+						throttleMock.fire()
+						// The pending route was replaced, not pushed.
+						$window.history.back()
+						o($window.location.href).equals(env.protocol + "//" + (env.hostname === "/" ? "" : env.hostname) + "/")
+						done()
+					})
+				})
+
 				o("replace:false works", function(done) {
 					$window.location.href = prefix + "/test"
 					route(root, "/test", {
