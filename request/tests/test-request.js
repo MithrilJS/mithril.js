@@ -820,6 +820,37 @@ o.spec("request", function() {
 			})
 		}
 
+		o("sets header when `serialize` is `JSON.stringify`", function(done) {
+			mock.$defineRoutes({
+				"POST /item": function(response) {
+					return {status: 200, responseText: response.body}
+				}
+			})
+			request({
+				method: "POST", url: "/item", body: {a: 1}, serialize: JSON.stringify,
+				config: function(xhr) {
+					o(xhr.getRequestHeader("Content-Type")).equals("application/json; charset=utf-8")
+				}
+			}).then(function(result) {
+				o(result).deepEquals({a: 1})
+				done()
+			}).catch(done)
+		})
+		o("doesn't set header when `serialize` is a custom function", function(done) {
+			mock.$defineRoutes({
+				"POST /item": function() {
+					return {status: 200, responseText: JSON.stringify({a: 1})}
+				}
+			})
+			request({
+				method: "POST", url: "/item", body: {a: 1},
+				serialize: function(body) { return "a=" + body.a },
+				config: function(xhr) {
+					o(xhr.getRequestHeader("Content-Type")).equals(undefined)
+				}
+			}).then(function() { done() }).catch(done)
+		})
+
 		checkUnset("GET")
 		checkUnset("HEAD")
 		checkUnset("OPTIONS")
