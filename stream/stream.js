@@ -22,18 +22,29 @@ Object.defineProperty(Stream, "HALT", {
 function Stream(value) {
 	var dependentStreams = []
 	var dependentFns = []
+	// Incremented on every update, to detect an update made from inside a callback.
+	var version = 0
 
 	function stream(v) {
 		if (arguments.length && v !== Stream.SKIP) {
 			value = v
+			var current = ++version
 			if (open(stream)) {
 				stream._changing()
 				stream._state = "active"
-				// Cloning the list to ensure it's still iterated in intended
+				// Cloning the lists to ensure they're still iterated in intended
 				// order
-				dependentStreams.slice().forEach(function(s, i) {
-					if (open(s)) s(this[i](value))
-				}, dependentFns.slice())
+				var streams = dependentStreams.slice()
+				var fns = dependentFns.slice()
+				for (var i = 0; i < streams.length; i++) {
+					if (open(streams[i])) {
+						var result = fns[i](value)
+						// The callback updated this stream. That update has already
+						// reached every dependent, so the rest of this one is stale.
+						if (version !== current) break
+						streams[i](result)
+					}
+				}
 			}
 		}
 
@@ -52,10 +63,25 @@ function Stream(value) {
 	}
 
 	stream._map = function(fn, ignoreInitial) {
-		var target = ignoreInitial ? Stream() : Stream(fn(value))
+		var target = Stream()
+		// Register the target first, so it isn't missed if `fn` updates this
+		// stream while computing the initial value.
 		target._parents.push(stream)
 		dependentStreams.push(target)
 		dependentFns.push(fn)
+		if (!ignoreInitial) {
+			var initialVersion = version
+			var initial, done = false
+			try {
+				initial = fn(value)
+				done = true
+			} finally {
+				if (!done) stream._unregisterChild(target)
+			}
+			// If `fn` updated this stream, the target was already offered the newer
+			// value, and this one is stale.
+			if (version === initialVersion) target(initial)
+		}
 		return target
 	}
 

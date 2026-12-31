@@ -436,6 +436,97 @@ o.spec("stream", function() {
 			o(value).equals(7)
 		})
 	})
+	o.spec("updating a stream from its own callback", function() {
+		o("the callback is called again when it updates its source while mapping (#2643)", function() {
+			var seen = []
+			var source = Stream(1)
+			var mapped = source.map(function(x) {
+				seen.push(x)
+				if (x < 3) source(x + 1)
+				return x * 10
+			})
+
+			o(seen).deepEquals([1, 2, 3])
+			o(source()).equals(3)
+			o(mapped()).equals(30)
+
+			source(7)
+
+			o(seen).deepEquals([1, 2, 3, 7])
+			o(mapped()).equals(70)
+		})
+		o("the other dependents are updated once when a callback updates its source", function() {
+			var seen = []
+			var source = Stream(1)
+			var first = source.map(function(x) {
+				if (x === 2) source(3)
+				return x
+			})
+			var second = source.map(function(x) {
+				seen.push(x)
+				return x
+			})
+
+			source(2)
+
+			o(source()).equals(3)
+			o(first()).equals(3)
+			o(second()).equals(3)
+			o(seen).deepEquals([1, 3])
+		})
+		o("an effect that triggers another update sees every state (#2643)", function() {
+			var states = []
+			var update = Stream()
+			var state = Stream.scan(function(state, patch) {
+				return Object.assign({}, state, patch)
+			}, {loading: false, data: null}, update)
+
+			state.map(function(state) {
+				states.push(state)
+				if (!state.loading && state.data == null) {
+					update({loading: true})
+					update({loading: false, data: "duck"})
+				}
+				return state
+			})
+
+			o(states).deepEquals([
+				{loading: false, data: null},
+				{loading: true, data: null},
+				{loading: false, data: "duck"},
+			])
+		})
+		o("does not keep a target whose first callback threw", function() {
+			var count = 0
+			var source = Stream(1)
+			var threw = false
+
+			try {
+				source.map(function() {
+					count++
+					throw new Error("bad callback")
+				})
+			} catch (e) {
+				threw = true
+			}
+			source(2)
+
+			o(threw).equals(true)
+			o(count).equals(1)
+		})
+		o("a mapped stream whose first value is skipped is pending", function() {
+			var count = 0
+			var source = Stream(1)
+			var mapped = source.map(function() {return Stream.SKIP})
+			mapped.map(function(x) {
+				count++
+				return x
+			})
+
+			o(mapped()).equals(undefined)
+			o(count).equals(0)
+		})
+	})
 	o.spec("end", function() {
 		o("end stream works", function() {
 			var stream = Stream()
