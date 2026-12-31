@@ -13,6 +13,7 @@ module.exports = function() {
 
 	var currentRedraw
 	var currentRender
+	var currentErrors
 
 	function getDocument(dom) {
 		return dom.ownerDocument;
@@ -136,28 +137,57 @@ module.exports = function() {
 			}
 		}
 	}
+	// A component instance whose initialization failed is replaced by an inert one:
+	// it renders nothing and is never re-initialized (see #1311), but the rest of
+	// the tree keeps working and it can still be updated and removed safely.
+	function inertView() {}
+	function disableComponent(vnode) {
+		vnode.state = {view: inertView}
+		vnode.instance = undefined
+	}
+	// Errors thrown by a component are collected here so the render pass can finish
+	// and leave the vnode tree in sync with the DOM. They are rethrown at the end of
+	// `render()`.
+	function deferError(e) {
+		if (currentErrors == null) currentErrors = [e]
+		else currentErrors.push(e)
+	}
 	function initComponent(vnode, hooks) {
 		var sentinel
-		if (typeof vnode.tag.view === "function") {
+		var isObject = typeof vnode.tag.view === "function"
+		if (isObject) {
 			vnode.state = Object.create(vnode.tag)
 			sentinel = vnode.state.view
 			if (sentinel.$$reentrantLock$$ != null) return
-			sentinel.$$reentrantLock$$ = true
 		} else {
-			vnode.state = void 0
 			sentinel = vnode.tag
-			if (sentinel.$$reentrantLock$$ != null) return
-			sentinel.$$reentrantLock$$ = true
-			vnode.state = (vnode.tag.prototype != null && typeof vnode.tag.prototype.view === "function") ? new vnode.tag(vnode) : vnode.tag(vnode)
+			// There is no state to fall back to here, so make it inert instead of
+			// leaving `vnode.state` undefined.
+			if (sentinel.$$reentrantLock$$ != null) return disableComponent(vnode)
 		}
-		initLifecycle(vnode.state, vnode, hooks)
-		if (vnode.attrs != null) initLifecycle(vnode.attrs, vnode, hooks)
-		vnode.instance = Vnode.normalize(callHook.call(vnode.state.view, vnode))
-		if (vnode.instance === vnode) throw Error("A view cannot return the vnode it received as argument")
-		sentinel.$$reentrantLock$$ = null
+		sentinel.$$reentrantLock$$ = true
+		try {
+			if (!isObject) {
+				vnode.state = (vnode.tag.prototype != null && typeof vnode.tag.prototype.view === "function") ? new vnode.tag(vnode) : vnode.tag(vnode)
+			}
+			initLifecycle(vnode.state, vnode, hooks)
+			if (vnode.attrs != null) initLifecycle(vnode.attrs, vnode, hooks)
+			vnode.instance = Vnode.normalize(callHook.call(vnode.state.view, vnode))
+			if (vnode.instance === vnode) throw Error("A view cannot return the vnode it received as argument")
+		} finally {
+			sentinel.$$reentrantLock$$ = null
+		}
 	}
 	function createComponent(parent, vnode, hooks, ns, nextSibling) {
-		initComponent(vnode, hooks)
+		var hooksLength = hooks.length
+		try {
+			initComponent(vnode, hooks)
+		} catch (e) {
+			// Drop the `oncreate` hooks this component queued before it failed.
+			hooks.length = hooksLength
+			disableComponent(vnode)
+			deferError(e)
+		}
 		if (vnode.instance != null) {
 			createNode(parent, vnode.instance, hooks, ns, nextSibling)
 			vnode.dom = vnode.instance.dom
@@ -399,8 +429,8 @@ module.exports = function() {
 		if (oldTag === tag && old.is === vnode.is) {
 			vnode.state = old.state
 			vnode.events = old.events
-			if (shouldNotUpdate(vnode, old)) return
 			if (typeof oldTag === "string") {
+				if (shouldNotUpdate(vnode, old)) return
 				if (vnode.attrs != null) {
 					updateLifecycle(vnode.attrs, vnode, hooks)
 				}
@@ -461,8 +491,21 @@ module.exports = function() {
 		}
 	}
 	function updateComponent(parent, old, vnode, hooks, nextSibling, ns) {
-		vnode.instance = Vnode.normalize(callHook.call(vnode.state.view, vnode))
-		if (vnode.instance === vnode) throw Error("A view cannot return the vnode it received as argument")
+		if (vnode.state.view === inertView) {
+			vnode.domSize = 0
+			return
+		}
+		try {
+			if (shouldNotUpdate(vnode, old)) return
+			vnode.instance = Vnode.normalize(callHook.call(vnode.state.view, vnode))
+			if (vnode.instance === vnode) throw Error("A view cannot return the vnode it received as argument")
+		} catch (e) {
+			// Keep what the component rendered last time, so the tree stays in sync
+			// with the DOM, and retry on the next render.
+			reuseOld(vnode, old)
+			deferError(e)
+			return
+		}
 		updateLifecycle(vnode.state, vnode, hooks)
 		if (vnode.attrs != null) updateLifecycle(vnode.attrs, vnode, hooks)
 		if (vnode.instance != null) {
@@ -851,6 +894,10 @@ module.exports = function() {
 			}
 			return false
 		} while (false); // eslint-disable-line no-constant-condition
+		reuseOld(vnode, old)
+		return true
+	}
+	function reuseOld(vnode, old) {
 		vnode.dom = old.dom
 		vnode.domSize = old.domSize
 		vnode.instance = old.instance
@@ -864,7 +911,6 @@ module.exports = function() {
 		vnode.attrs = old.attrs
 		vnode.children = old.children
 		vnode.text = old.text
-		return true
 	}
 
 	var currentDOM
@@ -876,13 +922,16 @@ module.exports = function() {
 		}
 		var prevRedraw = currentRedraw
 		var prevDOM = currentDOM
+		var prevErrors = currentErrors
 		var hooks = []
 		var active = activeElement(dom)
 		var namespace = dom.namespaceURI
+		var errors, completed = false
 
 		currentDOM = dom
 		currentRedraw = typeof redraw === "function" ? redraw : undefined
 		currentRender = {}
+		currentErrors = null
 		try {
 			// First time rendering into a node clears it out
 			if (dom.vnodes == null) dom.textContent = ""
@@ -892,9 +941,19 @@ module.exports = function() {
 			// `document.activeElement` can return null: https://html.spec.whatwg.org/multipage/interaction.html#dom-document-activeelement
 			if (active != null && activeElement(dom) !== active && typeof active.focus === "function") active.focus()
 			for (var i = 0; i < hooks.length; i++) hooks[i]()
+			completed = true
 		} finally {
+			errors = currentErrors
+			currentErrors = prevErrors
 			currentRedraw = prevRedraw
 			currentDOM = prevDOM
+			// Only one error can be thrown. Report the others, so none is silently lost.
+			if (errors != null) {
+				for (var j = completed ? 1 : 0; j < errors.length; j++) console.error(errors[j])
+			}
 		}
+		// The tree is in sync with the DOM at this point, so it is safe to surface
+		// the first error a component threw during this pass.
+		if (errors != null) throw errors[0]
 	}
 }
