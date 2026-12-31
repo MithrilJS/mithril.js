@@ -151,10 +151,9 @@ module.exports = function($window, mountRedraw) {
 		resolveRoute()
 	}
 	route.set = function(path, data, options) {
-		if (lastUpdate != null) {
-			options = options || {}
-			options.replace = true
-		}
+		// A navigation that interrupts a pending one replaces its history entry.
+		// Note: `options` belongs to the caller, so it must not be modified.
+		var replace = lastUpdate != null || options != null && options.replace
 		lastUpdate = null
 
 		path = buildPathname(path, data)
@@ -162,7 +161,7 @@ module.exports = function($window, mountRedraw) {
 			fireAsync()
 			var state = options ? options.state : null
 			var title = options ? options.title : null
-			if (options && options.replace) $window.history.replaceState(state, title, route.prefix + path)
+			if (replace) $window.history.replaceState(state, title, route.prefix + path)
 			else $window.history.pushState(state, title, route.prefix + path)
 		}
 		else {
